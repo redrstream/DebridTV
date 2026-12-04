@@ -56,6 +56,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.withTimeoutOrNull
 import io.debridtv.app.data.catalogs.StreamingCatalogService
 import io.debridtv.app.data.catalogs.StreamingService
 import io.debridtv.app.data.cinemeta.Meta
@@ -113,6 +118,9 @@ fun HomeScreen(nav: NavHostController) {
     // Display-only; it never affects focus, so D-pad navigation is untouched.
     var featured by remember { mutableStateOf<CardItem?>(null) }
     var featuredMeta by remember { mutableStateOf<Meta?>(null) }
+    // What the hero actually shows: a title + its metadata, swapped together only once
+    // both are ready (see the LaunchedEffect on featured), so it never shows half-loaded.
+    var hero by remember { mutableStateOf<HeroState?>(null) }
     // Cache metadata by title so re-focusing an already-seen poster is instant.
     val metaCache = remember { mutableStateMapOf<String, Meta>() }
 
@@ -280,14 +288,30 @@ fun HomeScreen(nav: NavHostController) {
     // scrolling doesn't fire a request per poster; cached so a revisit is instant;
     // and strictly metadata — this NEVER scrapes streams (those still load only when
     // you open a title). Cinemeta /meta is disk-cached (~3h) on top of this.
+    //
+    // SMOOTHNESS: the hero never blanks. The previous title stays fully on screen until
+    // the new one's metadata AND backdrop image are ready (image warmed into Coil's
+    // memory cache), then [hero] swaps in one step and the panel crossfades. Before,
+    // the panel was cleared while loading, so every Up/Down flashed the top half of the
+    // screen empty and the art popped in late.
     LaunchedEffect(featured?.type, featured?.id) {
         val f = featured ?: return@LaunchedEffect
         val ck = f.type + f.id
-        metaCache[ck]?.let { featuredMeta = it; return@LaunchedEffect }
-        delay(220)              // moving focus again cancels + restarts this first
-        featuredMeta = null     // committed to loading this one → drop the stale panel
-        val m = runCatching { repo.meta(f.type, f.id) }.getOrNull()
-        if (m != null) { metaCache[ck] = m; featuredMeta = m }
+        var m = metaCache[ck]
+        if (m == null) {
+            delay(220)          // moving focus again cancels + restarts this first
+            m = runCatching { repo.meta(f.type, f.id) }.getOrNull()
+            if (m != null) metaCache[ck] = m
+        }
+        m?.background?.takeIf { it.isNotBlank() }?.let { url ->
+            withTimeoutOrNull(2500) {
+                runCatching {
+                    context.imageLoader.execute(ImageRequest.Builder(context).data(url).build())
+                }
+            }
+        }
+        featuredMeta = m
+        hero = HeroState(f, m)
     }
 
     val onFeatured: (CardItem) -> Unit = { featured = it }
@@ -301,7 +325,11 @@ fun HomeScreen(nav: NavHostController) {
         // instead of pushing anything down, so the layout is identical whether or not
         // it shows (it's usually absent once a key is saved).
         Box(Modifier.fillMaxWidth().weight(1.0f)) {
-            HeroBackdrop(meta = featuredMeta)
+            Crossfade<HeroState?>(
+                targetState = hero,
+                animationSpec = tween<Float>(HERO_FADE_MS),
+                label = "heroArt"
+            ) { h: HeroState? -> HeroBackdrop(meta = h?.meta) }
             Column(Modifier.fillMaxSize().padding(top = 20.dp)) {
                 TopBar(nav, current = Routes.HOME)
                 if (apiKey.isNullOrBlank()) {
@@ -324,7 +352,11 @@ fun HomeScreen(nav: NavHostController) {
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                HeroDetails(item = featured, meta = featuredMeta)
+                Crossfade<HeroState?>(
+                    targetState = hero,
+                    animationSpec = tween<Float>(HERO_FADE_MS),
+                    label = "heroText"
+                ) { h: HeroState? -> HeroDetails(item = h?.item, meta = h?.meta) }
             }
         }
 
@@ -452,6 +484,15 @@ fun HomeScreen(nav: NavHostController) {
 }
 
 private enum class HomeLoad { LOADING, READY, ERROR }
+
+/** The hero's content: a title and its metadata (null if it couldn't be fetched). */
+private data class HeroState(val item: CardItem, val meta: Meta?) {
+    val key: String get() = item.type + item.id
+}
+
+// Hero crossfade length — long enough to read as a smooth dissolve, short enough not
+// to lag behind quick D-pad moves.
+private const val HERO_FADE_MS = 280
 
 /**
  * Full-bleed backdrop art for the featured title, drawn behind the whole top region
