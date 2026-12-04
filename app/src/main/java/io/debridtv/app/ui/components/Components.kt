@@ -25,6 +25,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -61,6 +70,45 @@ import io.debridtv.app.data.cinemeta.Meta
 import io.debridtv.app.ui.theme.Accent
 import io.debridtv.app.ui.theme.accentGlow
 import io.debridtv.app.ui.theme.primaryButtonBrush
+
+// How much of a Top-10 rank number's right side is hidden "behind" the poster.
+private val RANK_OVERLAP = 20.dp
+
+/** Netflix-style big outlined rank number, bottom-aligned to the poster. Not focusable. */
+@Composable
+private fun RankNumber(rank: Int, posterHeight: Dp) {
+    val size = (posterHeight.value * 0.62f).sp
+    Box(
+        Modifier
+            .height(posterHeight)
+            // Report RANK_OVERLAP less width than the digits need and clip there, so the
+            // poster placed next to us appears to sit on top of the number's right edge.
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                val p = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+                val w = (p.width - RANK_OVERLAP.roundToPx()).coerceAtLeast(0)
+                layout(w, p.height) { p.place(0, 0) }
+            },
+        contentAlignment = Alignment.BottomStart
+    ) {
+        Text(
+            text = rank.toString(),
+            style = TextStyle(
+                fontSize = size,
+                lineHeight = size,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-4).sp,
+                drawStyle = Stroke(width = 5f, join = StrokeJoin.Round)
+            ),
+            color = Color.White.copy(alpha = 0.55f),
+            maxLines = 1,
+            softWrap = false,
+            // Glyphs carry empty space under the baseline; drop it so the digit sits on
+            // the poster's bottom edge.
+            modifier = Modifier.offset(y = (posterHeight.value * 0.1f).dp)
+        )
+    }
+}
 
 data class CardItem(val id: String, val type: String, val title: String, val poster: String?)
 
@@ -381,6 +429,8 @@ fun MediaRow(
     // its header fit under the hero panel; other screens keep the default.
     cardWidth: Dp = 140.dp,
     posterHeight: Dp = 200.dp,
+    // Top-10 style: a big outlined rank number sits behind the left edge of each poster.
+    ranked: Boolean = false,
     onClick: (CardItem) -> Unit
 ) {
     if (items.isEmpty()) return
@@ -401,24 +451,38 @@ fun MediaRow(
             modifier = Modifier.padding(start = 24.dp, bottom = 16.dp)
         )
         LazyRow(contentPadding = PaddingValues(horizontal = 24.dp)) {
-            items(items, key = { it.type + it.id }) { item ->
+            itemsIndexed(items, key = { _, it -> it.type + it.id }) { index, item ->
                 val key = item.type + item.id
-                PosterCard(
-                    item = item,
-                    onClick = { onClick(item) },
-                    progress = progressFor(item),
-                    modifier = Modifier.padding(end = 14.dp),
-                    onLongClick = onLongClick?.let { cb -> { cb(item) } },
-                    dimmed = rowFocused,
-                    cardWidth = cardWidth,
-                    posterHeight = posterHeight,
-                    onFocusChanged = { f ->
-                        if (f) {
-                            focusedKey = key
-                            onItemFocused?.invoke(item)
-                        } else if (focusedKey == key) focusedKey = null
+                val card = @Composable { cardModifier: Modifier ->
+                    PosterCard(
+                        item = item,
+                        onClick = { onClick(item) },
+                        progress = progressFor(item),
+                        modifier = cardModifier,
+                        onLongClick = onLongClick?.let { cb -> { cb(item) } },
+                        dimmed = rowFocused,
+                        cardWidth = cardWidth,
+                        posterHeight = posterHeight,
+                        onFocusChanged = { f ->
+                            if (f) {
+                                focusedKey = key
+                                onItemFocused?.invoke(item)
+                            } else if (focusedKey == key) focusedKey = null
+                        }
+                    )
+                }
+                if (ranked) {
+                    // Number, then the poster right beside it. The number's right edge is
+                    // clipped off (see RankNumber) so it looks tucked behind the poster —
+                    // without actually overlapping, which would show through the dimmed
+                    // (semi-transparent) unfocused posters. No transforms → focus-safe.
+                    Row(Modifier.padding(end = 10.dp)) {
+                        RankNumber(index + 1, posterHeight)
+                        card(Modifier)
                     }
-                )
+                } else {
+                    card(Modifier.padding(end = 14.dp))
+                }
             }
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import io.debridtv.app.BuildConfig
 import io.debridtv.app.data.alldebrid.AllDebridApi
 import io.debridtv.app.data.alldebrid.AllDebridClient
+import io.debridtv.app.data.catalogs.StreamingCatalogService
 import io.debridtv.app.data.cinemeta.CinemetaService
 import io.debridtv.app.data.net.Net
 import io.debridtv.app.data.prefs.HistoryStore
@@ -44,8 +45,9 @@ object ServiceLocator {
 
     val allDebrid: AllDebridClient by lazy { AllDebridClient(allDebridApi, settings) }
 
+    // yts.mx stopped resolving (Dec 2026); YTS's own API notice says the base URL moved here.
     private val ytsApi: YtsApi by lazy {
-        Net.retrofit("https://yts.mx/").create(YtsApi::class.java)
+        Net.retrofit("https://movies-api.accel.li/").create(YtsApi::class.java)
     }
     private val eztvApi: EztvApi by lazy {
         Net.retrofit("https://eztvx.to/").create(EztvApi::class.java)
@@ -65,7 +67,8 @@ object ServiceLocator {
     }
 
     val mediaRepo: MediaRepository by lazy {
-        MediaRepository(CinemetaService.api, providers, OpenSubtitlesService.api)
+        MediaRepository(CinemetaService.api, providers, OpenSubtitlesService.api,
+            StreamingCatalogService.api)
     }
 
     val resolver: StreamResolver by lazy { StreamResolver(allDebrid) }

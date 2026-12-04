@@ -55,6 +55,8 @@ import io.debridtv.app.BuildConfig
 import io.debridtv.app.data.prefs.SimklStatus
 import io.debridtv.app.data.simkl.SimklClient
 import io.debridtv.app.di.ServiceLocator
+import io.debridtv.app.domain.HealthState
+import io.debridtv.app.domain.ServiceHealth
 import io.debridtv.app.ui.Routes
 import io.debridtv.app.ui.components.TvButton
 import io.debridtv.app.ui.components.TvOutlinedButton
@@ -135,6 +137,16 @@ fun SettingsScreen(nav: NavHostController) {
             simklUi = SimklUi.Failed("Code expired — try connecting again.")
         }
     }
+
+    // Live status of each source / catalog (null = check running).
+    var health by remember { mutableStateOf<List<ServiceHealth>?>(null) }
+    fun runHealthCheck() {
+        scope.launch {
+            health = null
+            health = runCatching { ServiceLocator.mediaRepo.checkHealth() }.getOrDefault(emptyList())
+        }
+    }
+    LaunchedEffect(Unit) { runHealthCheck() }
 
     BackHandler { nav.popBackStack() }
 
@@ -485,7 +497,54 @@ fun SettingsScreen(nav: NavHostController) {
                     }
                 }
             }
+
+            // ---- Sources status ---------------------------------------------
+            Column(Modifier.fillMaxWidth().padding(top = 32.dp)) {
+                Text("Sources", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Text(
+                    "Where streams and titles come from, checked live when you open Settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                )
+                val h = health
+                if (h == null) {
+                    Text("Checking…", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    h.forEach { HealthLine(it) }
+                }
+                TvOutlinedButton(
+                    enabled = h != null,
+                    onClick = { runHealthCheck() },
+                    modifier = Modifier.padding(top = 12.dp)
+                ) { Text(if (h == null) "Checking…" else "Check again") }
+            }
         }
+    }
+}
+
+/** "● Torrentio — Working · 42 results · 380 ms", coloured by state. */
+@Composable
+private fun HealthLine(s: ServiceHealth) {
+    val (dot, label) = when (s.state) {
+        HealthState.WORKING -> Accent to "Working"
+        HealthState.EMPTY -> Color(0xFFE5B94E) to "No results"
+        HealthState.DOWN -> MaterialTheme.colorScheme.error to "Not working"
+    }
+    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("●", color = dot, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "  ${s.name}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            "  —  $label · ${s.detail}",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (s.state == HealthState.WORKING) MaterialTheme.colorScheme.onSurfaceVariant else dot
+        )
     }
 }
 

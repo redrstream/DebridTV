@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import io.debridtv.app.data.catalogs.StreamingCatalogService
+import io.debridtv.app.data.catalogs.StreamingService
 import io.debridtv.app.data.cinemeta.Meta
 import io.debridtv.app.data.prefs.SimklStatus
 import androidx.lifecycle.Lifecycle
@@ -367,10 +369,21 @@ fun HomeScreen(nav: NavHostController) {
                             nav.navigate(Routes.detail(it.type, it.id))
                         }
                     }
+                    // Top 10 per streaming service (shows, then movies). Lazy like the
+                    // genre rows: a row only fetches once it scrolls near view, so ten
+                    // rows below the fold cost nothing at startup.
+                    items(TOP10_ROWS, key = { "top10" + it.service.id + it.type }) { r ->
+                        LazyCatalogRow(r.title, "top10" + r.service.id + r.type, nav, onFeatured,
+                            ranked = true) {
+                            repo.topOn(r.service.id, r.type).map { it.toCard(r.type) }
+                        }
+                    }
                     // Genre rows are lazy: each only hits Cinemeta once it scrolls
                     // into view, so the home screen's first paint stays fast.
                     items(GENRE_ROWS, key = { it.type + it.genre }) { g ->
-                        GenreRow(g.title, g.type, g.genre, nav, onFeatured)
+                        LazyCatalogRow(g.title, g.type + g.genre, nav, onFeatured) {
+                            repo.byGenre(g.type, g.genre).map { it.toCard(g.type) }
+                        }
                     }
                 }
             }
@@ -574,21 +587,31 @@ private val GENRE_ROWS = listOf(
     GenreRowDef("Animation", "movie", "Animation")
 )
 
+// Netflix-style Top 10 rows: for each service, its top shows then its top movies.
+private data class Top10RowDef(val service: StreamingService, val type: String) {
+    val title get() = "Top 10 ${if (type == "series") "Shows" else "Movies"} on ${service.label}"
+}
+
+private val TOP10_ROWS = StreamingCatalogService.SERVICES.flatMap { s ->
+    listOf(Top10RowDef(s, "series"), Top10RowDef(s, "movie"))
+}
+
+/** A Home row that loads its cards only once composed (i.e. scrolled near view). */
 @Composable
-private fun GenreRow(
+private fun LazyCatalogRow(
     title: String,
-    type: String,
-    genre: String,
+    loadKey: String,
     nav: NavHostController,
-    onItemFocused: ((CardItem) -> Unit)? = null
+    onItemFocused: ((CardItem) -> Unit)? = null,
+    ranked: Boolean = false,
+    load: suspend () -> List<CardItem>
 ) {
-    val repo = ServiceLocator.mediaRepo
     // null = still loading. We must NOT render a zero-height row while loading:
     // LazyColumn would recycle it (cancelling the fetch) before it ever gains
     // height, so it could never be scrolled to. Reserve the row's height instead.
-    var items by remember(type, genre) { mutableStateOf<List<CardItem>?>(null) }
-    LaunchedEffect(type, genre) {
-        items = repo.byGenre(type, genre).map { it.toCard(type) }
+    var items by remember(loadKey) { mutableStateOf<List<CardItem>?>(null) }
+    LaunchedEffect(loadKey) {
+        items = load()
     }
     when (val loaded = items) {
         null -> {
@@ -605,7 +628,7 @@ private fun GenreRow(
         }
         else -> if (loaded.isNotEmpty()) {
             MediaRow(title, loaded, onItemFocused = onItemFocused,
-                cardWidth = HOME_CARD_W, posterHeight = HOME_CARD_H) {
+                cardWidth = HOME_CARD_W, posterHeight = HOME_CARD_H, ranked = ranked) {
                 nav.navigate(Routes.detail(it.type, it.id))
             }
         }

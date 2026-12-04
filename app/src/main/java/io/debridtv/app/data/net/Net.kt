@@ -175,6 +175,10 @@ object Net {
      * live. Returns null for anything we shouldn't cache.
      */
     private fun maxAgeSeconds(url: HttpUrl): Int? {
+        // Streaming-service Top 10 lists move about daily; 6 h keeps Home quick.
+        if (url.host == io.debridtv.app.data.catalogs.StreamingCatalogService.HOST) {
+            return 6 * 60 * 60
+        }
         if (url.host != "v3-cinemeta.strem.io") return null
         val path = url.encodedPath
         return when {

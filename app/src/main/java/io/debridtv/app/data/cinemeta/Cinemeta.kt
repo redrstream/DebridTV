@@ -3,6 +3,7 @@ package io.debridtv.app.data.cinemeta
 import io.debridtv.app.data.net.Net
 import kotlinx.serialization.Serializable
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.Path
 
 /**
@@ -13,6 +14,11 @@ import retrofit2.http.Path
 interface CinemetaApi {
     @GET("catalog/{type}/top.json")
     suspend fun popular(@Path("type") type: String): CatalogResponse
+
+    /** Same as [popular] but skips the disk cache — for the Settings live status check. */
+    @Headers("Cache-Control: no-cache")
+    @GET("catalog/{type}/top.json")
+    suspend fun popularLive(@Path("type") type: String): CatalogResponse
 
     /** Same "top" catalog filtered by a genre (e.g. Action, Comedy, Sci-Fi). */
     @GET("catalog/{type}/top/genre={genre}.json")

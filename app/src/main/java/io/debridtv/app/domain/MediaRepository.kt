@@ -1,5 +1,6 @@
 package io.debridtv.app.domain
 
+import io.debridtv.app.data.catalogs.StreamingCatalogApi
 import io.debridtv.app.data.cinemeta.CinemetaApi
 import io.debridtv.app.data.cinemeta.Meta
 import io.debridtv.app.data.scraper.SourceProvider
@@ -16,10 +17,84 @@ import kotlinx.coroutines.withContext
 class MediaRepository(
     private val cinemeta: CinemetaApi,
     private val providers: List<SourceProvider>,
-    private val openSubtitles: OpenSubtitlesApi
+    private val openSubtitles: OpenSubtitlesApi,
+    private val streaming: StreamingCatalogApi
 ) {
     suspend fun popular(type: String): List<Meta> = withContext(Dispatchers.IO) {
         runCatching { cinemeta.popular(type).metas }.getOrDefault(emptyList())
+    }
+
+    /** Top [limit] trending titles on a streaming service (e.g. "nfx" = Netflix).
+     *  IMDb-keyed only (so they open in Detail). Empty on any failure. */
+    suspend fun topOn(service: String, type: String, limit: Int = 10): List<Meta> =
+        withContext(Dispatchers.IO) {
+            runCatching { streaming.catalog(type, service).metas }
+                .getOrDefault(emptyList())
+                .filter { it.id.startsWith("tt") }
+                .distinctBy { it.id }
+                .take(limit)
+        }
+
+    /**
+     * Live check of every torrent source + the two catalogs, for the Settings status
+     * panel. Each source is asked for a well-known movie AND a well-known episode (some
+     * only do one kind), all in parallel. Uncached, so it reflects right now.
+     */
+    suspend fun checkHealth(): List<ServiceHealth> = coroutineScope {
+        val movie = SourceRequest(type = "movie", imdbId = "tt0111161",
+            title = "The Shawshank Redemption", year = 1994)
+        // Severance S2E10: on every source incl. EZTV (which lacks e.g. Breaking Bad).
+        val episode = SourceRequest(type = "series", imdbId = "tt11280740",
+            season = 2, episode = 10, title = "Severance")
+
+        val sourceChecks = providers.map { p ->
+            async(Dispatchers.IO) {
+                val start = System.currentTimeMillis()
+                val m = async { runCatching { p.fetch(movie) } }
+                val e = async { runCatching { p.fetch(episode) } }
+                val results = listOf(m.await(), e.await())
+                val ms = System.currentTimeMillis() - start
+                val count = results.sumOf { it.getOrNull()?.size ?: 0 }
+                val error = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                ServiceHealth(
+                    name = p.name,
+                    kind = "Source",
+                    state = when {
+                        count > 0 -> HealthState.WORKING
+                        error != null -> HealthState.DOWN
+                        else -> HealthState.EMPTY
+                    },
+                    detail = when {
+                        count > 0 -> "$count results · ${ms} ms"
+                        error != null -> friendlyNetError(error)
+                        else -> "Responded but returned nothing"
+                    }
+                )
+            }
+        }
+        val catalogChecks = listOf(
+            "Cinemeta (titles & posters)" to suspend { cinemeta.popularLive("movie").metas.size },
+            "Streaming Top 10" to suspend { streaming.catalogLive("series", "nfx").metas.size }
+        ).map { (name, call) ->
+            async(Dispatchers.IO) {
+                val start = System.currentTimeMillis()
+                val r = runCatching { call() }
+                val ms = System.currentTimeMillis() - start
+                val n = r.getOrNull() ?: 0
+                ServiceHealth(
+                    name = name,
+                    kind = "Catalog",
+                    state = when {
+                        n > 0 -> HealthState.WORKING
+                        r.isFailure -> HealthState.DOWN
+                        else -> HealthState.EMPTY
+                    },
+                    detail = r.exceptionOrNull()?.let { friendlyNetError(it) }
+                        ?: if (n > 0) "$n titles · ${ms} ms" else "Responded but returned nothing"
+                )
+            }
+        }
+        (sourceChecks + catalogChecks).awaitAll()
     }
 
     /** Popular titles of a given genre (e.g. "Action"). Empty on any failure. */
@@ -84,4 +159,20 @@ class MediaRepository(
         const val MAX_SOURCES = 100
         const val MAX_SUBTITLES = 40
     }
+}
+
+enum class HealthState { WORKING, EMPTY, DOWN }
+
+/** One line of the Settings → Sources status panel. */
+data class ServiceHealth(val name: String, val kind: String, val state: HealthState, val detail: String)
+
+/** Plain-language reason a service couldn't be reached. */
+private fun friendlyNetError(t: Throwable): String = when (t) {
+    is java.net.UnknownHostException -> "Server not found (site may be offline or moved)"
+    is java.net.SocketTimeoutException -> "Timed out"
+    is java.net.ConnectException -> "Connection refused"
+    is javax.net.ssl.SSLException -> "Secure connection failed"
+    is retrofit2.HttpException -> "Server error (HTTP ${t.code()})"
+    is kotlinx.serialization.SerializationException -> "Unexpected response format"
+    else -> t.message?.take(80) ?: t::class.java.simpleName
 }
