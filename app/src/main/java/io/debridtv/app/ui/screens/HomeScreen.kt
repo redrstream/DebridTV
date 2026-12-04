@@ -532,15 +532,15 @@ private val FOCUSED_CARD_TOP = 85.dp
 // Posters per upcoming row to pre-load (about what fits on screen at once).
 private const val POSTER_PREFETCH = 9
 
-// One row-to-row glide. Ease-out (fast start, gentle landing) like the big streaming apps.
-private const val ROW_SCROLL_MS = 320
+// One row-to-row glide: quick (v0.1.38 used 320 ms + a long-tail curve - user found it far\n// too slow). Starts moving instantly, short soft landing.
+private const val ROW_SCROLL_MS = 180
 
 /** Scrolls so the focused card's top always lands [pinPx] below the list's top. */
 @OptIn(ExperimentalFoundationApi::class)
 private class PinnedRowScrollSpec(private val pinPx: Float) : BringIntoViewSpec {
     @Suppress("OVERRIDE_DEPRECATION")
     override val scrollAnimationSpec: AnimationSpec<Float> =
-        tween(ROW_SCROLL_MS, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+        tween(ROW_SCROLL_MS, easing = CubicBezierEasing(0f, 0f, 0.2f, 1f))
 
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
         offset - pinPx

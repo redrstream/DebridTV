@@ -33,8 +33,8 @@ android {
         applicationId = "io.debridtv.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 39
-        versionName = "0.1.38"
+        versionCode = 40
+        versionName = "0.1.39"
 
         buildConfigField("String", "SIMKL_CLIENT_ID", "\"$simklClientId\"")
     }
