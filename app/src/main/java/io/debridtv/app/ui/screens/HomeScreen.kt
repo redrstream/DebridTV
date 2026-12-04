@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import io.debridtv.app.domain.MediaRepository
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
@@ -194,6 +196,35 @@ fun HomeScreen(nav: NavHostController) {
         }
     }
 
+    // Cards for the on-demand rows (Top 10 + genres), keyed by row. Held HERE, not
+    // inside each row: LazyColumn disposes rows that leave the screen, and focus search
+    // (D-pad Down) composes the next off-screen row on the spot. If that row had to
+    // start loading then, it had no cards to land on → Down did nothing, and the failed
+    // search disposed it again, cancelling the fetch (stuck on a slow connection).
+    // Loading in the screen's scope + keeping results here means a row that comes back
+    // shows its cards immediately, and fetches are never cancelled mid-way.
+    val rowData = remember { mutableStateMapOf<String, List<CardItem>>() }
+    val rowStarted = remember { mutableSetOf<String>() }
+    fun ensureLoaded(index: Int) {
+        // This row plus the next two, so the one below is ready before you get there.
+        for (i in index..minOf(index + 2, LAZY_ROWS.lastIndex)) {
+            val def = LAZY_ROWS[i]
+            if (!rowStarted.add(def.key)) continue
+            scope.launch {
+                var cards = emptyList<CardItem>()
+                // A few tries so a network blip doesn't leave a permanently blank row.
+                for (attempt in 0 until 3) {
+                    cards = runCatching { def.load(repo) }.getOrDefault(emptyList())
+                    if (cards.isNotEmpty()) break
+                    delay(2000)
+                }
+                rowData[def.key] = cards
+            }
+        }
+    }
+    // Warm the first on-demand rows as soon as Home's top rows are in.
+    LaunchedEffect(rowsState) { if (rowsState == HomeLoad.READY) ensureLoaded(0) }
+
     // Cold start: try a few times so a transient network blip doesn't leave the
     // home screen permanently blank. After that the user gets a Retry button.
     LaunchedEffect(Unit) {
@@ -369,21 +400,13 @@ fun HomeScreen(nav: NavHostController) {
                             nav.navigate(Routes.detail(it.type, it.id))
                         }
                     }
-                    // Top 10 per streaming service (shows, then movies). Lazy like the
-                    // genre rows: a row only fetches once it scrolls near view, so ten
-                    // rows below the fold cost nothing at startup.
-                    items(TOP10_ROWS, key = { "top10" + it.service.id + it.type }) { r ->
-                        LazyCatalogRow(r.title, "top10" + r.service.id + r.type, nav, onFeatured,
-                            ranked = true) {
-                            repo.topOn(r.service.id, r.type).map { it.toCard(r.type) }
-                        }
-                    }
-                    // Genre rows are lazy: each only hits Cinemeta once it scrolls
-                    // into view, so the home screen's first paint stays fast.
-                    items(GENRE_ROWS, key = { it.type + it.genre }) { g ->
-                        LazyCatalogRow(g.title, g.type + g.genre, nav, onFeatured) {
-                            repo.byGenre(g.type, g.genre).map { it.toCard(g.type) }
-                        }
+                    // Top 10 rows (per streaming service) then genre rows. Loaded on
+                    // demand — a row reaching the screen loads itself plus the next
+                    // two — so the first paint stays fast but the row BELOW you is
+                    // always ready before you press Down (see ensureLoaded).
+                    itemsIndexed(LAZY_ROWS, key = { _, r -> r.key }) { i, r ->
+                        LaunchedEffect(r.key) { ensureLoaded(i) }
+                        LazyCatalogRow(r.title, rowData[r.key], nav, onFeatured, ranked = r.ranked)
                     }
                 }
             }
@@ -596,23 +619,36 @@ private val TOP10_ROWS = StreamingCatalogService.SERVICES.flatMap { s ->
     listOf(Top10RowDef(s, "series"), Top10RowDef(s, "movie"))
 }
 
-/** A Home row that loads its cards only once composed (i.e. scrolled near view). */
+/** One on-demand Home row: Top 10 rows first, then the genre rows, in screen order. */
+private class LazyRowDef(
+    val key: String,
+    val title: String,
+    val ranked: Boolean,
+    val load: suspend (MediaRepository) -> List<CardItem>
+)
+
+private val LAZY_ROWS: List<LazyRowDef> =
+    TOP10_ROWS.map { r ->
+        LazyRowDef("top10" + r.service.id + r.type, r.title, ranked = true) { repo ->
+            repo.topOn(r.service.id, r.type).map { it.toCard(r.type) }
+        }
+    } + GENRE_ROWS.map { g ->
+        LazyRowDef("genre" + g.type + g.genre, g.title, ranked = false) { repo ->
+            repo.byGenre(g.type, g.genre).map { it.toCard(g.type) }
+        }
+    }
+
+/** A Home row whose cards are loaded by HomeScreen; [items] null = still loading. */
 @Composable
 private fun LazyCatalogRow(
     title: String,
-    loadKey: String,
+    items: List<CardItem>?,
     nav: NavHostController,
     onItemFocused: ((CardItem) -> Unit)? = null,
-    ranked: Boolean = false,
-    load: suspend () -> List<CardItem>
+    ranked: Boolean = false
 ) {
-    // null = still loading. We must NOT render a zero-height row while loading:
-    // LazyColumn would recycle it (cancelling the fetch) before it ever gains
-    // height, so it could never be scrolled to. Reserve the row's height instead.
-    var items by remember(loadKey) { mutableStateOf<List<CardItem>?>(null) }
-    LaunchedEffect(loadKey) {
-        items = load()
-    }
+    // While loading we must NOT render a zero-height row: reserve the row's height so
+    // the layout stays stable and the row can be scrolled to.
     when (val loaded = items) {
         null -> {
             // Loading placeholder: shows the title immediately and reserves a
