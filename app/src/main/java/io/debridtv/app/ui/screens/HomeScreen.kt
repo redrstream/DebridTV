@@ -59,6 +59,13 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.withTimeoutOrNull
 import io.debridtv.app.data.catalogs.StreamingCatalogService
@@ -96,6 +103,7 @@ private const val FOREGROUND_PULL_MIN_INTERVAL_MS = 20_000L
 private val HOME_CARD_W = 116.dp
 private val HOME_CARD_H = 166.dp
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(nav: NavHostController) {
     val repo = ServiceLocator.mediaRepo
@@ -225,6 +233,14 @@ fun HomeScreen(nav: NavHostController) {
                     cards = runCatching { def.load(repo) }.getOrDefault(emptyList())
                     if (cards.isNotEmpty()) break
                     delay(2000)
+                }
+                // Warm the posters a screen-width's worth deep into Coil's memory cache,
+                // so when this row glides into view they're drawn instantly instead of
+                // fading in mid-scroll (which made row changes look stuttery).
+                cards.take(POSTER_PREFETCH).forEach { c ->
+                    c.poster?.takeIf { it.isNotBlank() }?.let { url ->
+                        context.imageLoader.enqueue(ImageRequest.Builder(context).data(url).build())
+                    }
                 }
                 rowData[def.key] = cards
             }
@@ -360,14 +376,29 @@ fun HomeScreen(nav: NavHostController) {
             }
         }
 
+        // Row scrolling, Netflix-style: the focused row always settles at the SAME
+        // height (FOCUSED_CARD_TOP below the list's top) and every Up/Down glides
+        // exactly one row with an ease-out. Compose's default scrolls only "as little as
+        // needed", so each move travelled a different distance and the row landed at the
+        // bottom going down but at the top going up — that's what looked jumpy.
+        // The pinned spec must only steer this vertical list, so each row puts the
+        // normal spec back for its own horizontal LazyRow (rowSpec below).
+        val defaultScrollSpec = LocalBringIntoViewSpec.current
+        val pinPx = with(LocalDensity.current) { FOCUSED_CARD_TOP.toPx() }
+        val pinnedScrollSpec = remember(pinPx) { PinnedRowScrollSpec(pinPx) }
+        val rowSpec: @Composable (@Composable () -> Unit) -> Unit = { content ->
+            CompositionLocalProvider(LocalBringIntoViewSpec provides defaultScrollSpec, content = content)
+        }
+
         // Bottom padding so the last row can scroll clear of the screen edge and the
         // focused card in it has room to lift, instead of jamming against the bezel.
+        CompositionLocalProvider(LocalBringIntoViewSpec provides pinnedScrollSpec) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1.1f),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
             if (cwCards.isNotEmpty()) {
-                item {
+                item { rowSpec {
                     MediaRow(
                         title = "Continue Watching",
                         items = cwCards,
@@ -385,7 +416,7 @@ fun HomeScreen(nav: NavHostController) {
                             }
                         }
                     )
-                }
+                } }
             }
             when (rowsState) {
                 HomeLoad.LOADING -> item {
@@ -420,28 +451,31 @@ fun HomeScreen(nav: NavHostController) {
                     }
                 }
                 HomeLoad.READY -> {
-                    item {
+                    item { rowSpec {
                         MediaRow("Popular Movies", movies, onItemFocused = onFeatured,
                             cardWidth = HOME_CARD_W, posterHeight = HOME_CARD_H) {
                             nav.navigate(Routes.detail(it.type, it.id))
                         }
-                    }
-                    item {
+                    } }
+                    item { rowSpec {
                         MediaRow("Popular Series", series, onItemFocused = onFeatured,
                             cardWidth = HOME_CARD_W, posterHeight = HOME_CARD_H) {
                             nav.navigate(Routes.detail(it.type, it.id))
                         }
-                    }
+                    } }
                     // Top 10 rows (per streaming service) then genre rows. Loaded on
                     // demand — a row reaching the screen loads itself plus the next
                     // two — so the first paint stays fast but the row BELOW you is
                     // always ready before you press Down (see ensureLoaded).
                     itemsIndexed(LAZY_ROWS, key = { _, r -> r.key }) { i, r ->
                         LaunchedEffect(r.key) { ensureLoaded(i) }
-                        LazyCatalogRow(r.title, rowData[r.key], nav, onFeatured, ranked = r.ranked)
+                        rowSpec {
+                            LazyCatalogRow(r.title, rowData[r.key], nav, onFeatured, ranked = r.ranked)
+                        }
                     }
                 }
             }
+        }
         }
 
         removeTarget?.let { target ->
@@ -488,6 +522,28 @@ private enum class HomeLoad { LOADING, READY, ERROR }
 /** The hero's content: a title and its metadata (null if it couldn't be fetched). */
 private data class HeroState(val item: CardItem, val meta: Meta?) {
     val key: String get() = item.type + item.id
+}
+
+// Where the focused row's posters settle, measured from the top of the rows area: room
+// for that row's title above it plus a sliver of the row before (same look as before,
+// but now identical going up or down).
+private val FOCUSED_CARD_TOP = 85.dp
+
+// Posters per upcoming row to pre-load (about what fits on screen at once).
+private const val POSTER_PREFETCH = 9
+
+// One row-to-row glide. Ease-out (fast start, gentle landing) like the big streaming apps.
+private const val ROW_SCROLL_MS = 320
+
+/** Scrolls so the focused card's top always lands [pinPx] below the list's top. */
+@OptIn(ExperimentalFoundationApi::class)
+private class PinnedRowScrollSpec(private val pinPx: Float) : BringIntoViewSpec {
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val scrollAnimationSpec: AnimationSpec<Float> =
+        tween(ROW_SCROLL_MS, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        offset - pinPx
 }
 
 // Hero crossfade length — long enough to read as a smooth dissolve, short enough not
