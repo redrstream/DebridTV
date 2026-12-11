@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -333,19 +334,22 @@ fun HomeScreen(nav: NavHostController) {
     val onFeatured: (CardItem) -> Unit = { featured = it }
 
     Box(Modifier.fillMaxSize()) {
+    // Backdrop art for the focused title, drawn behind the WHOLE screen (not just the
+    // hero region) at its natural 16:9 shape anchored to the top, so the top of the
+    // picture is always visible and it fades away gradually behind the rows instead of
+    // being cropped to its middle and ending at a line.
+    Crossfade<HeroState?>(
+        targetState = hero,
+        animationSpec = tween<Float>(HERO_FADE_MS),
+        label = "heroArt"
+    ) { h: HeroState? -> HeroBackdrop(meta = h?.meta) }
     Column(Modifier.fillMaxSize()) {
-        // Featured/hero region: the top of Home. The backdrop art is full-bleed to the
-        // very top — drawn behind the logo, nav and (when shown) the API-key notice —
-        // with the focused title's details anchored to its bottom. Display-only (no
+        // Featured/hero region: the top of Home, over the backdrop above, with the
+        // focused title's details anchored to its bottom. Display-only (no
         // focusable controls) so it can't trap the D-pad. The notice overlays the art
         // instead of pushing anything down, so the layout is identical whether or not
         // it shows (it's usually absent once a key is saved).
         Box(Modifier.fillMaxWidth().weight(1.0f)) {
-            Crossfade<HeroState?>(
-                targetState = hero,
-                animationSpec = tween<Float>(HERO_FADE_MS),
-                label = "heroArt"
-            ) { h: HeroState? -> HeroBackdrop(meta = h?.meta) }
             Column(Modifier.fillMaxSize().padding(top = 20.dp)) {
                 TopBar(nav, current = Routes.HOME)
                 if (apiKey.isNullOrBlank()) {
@@ -560,12 +564,15 @@ private const val HERO_FADE_MS = 280
 private fun HeroBackdrop(meta: Meta?, modifier: Modifier = Modifier) {
     val bg = MaterialTheme.colorScheme.background
     val backdrop = meta?.background
-    Box(modifier.fillMaxSize()) {
+    // Natural 16:9 at full width, top-anchored: the whole picture (top included) shows
+    // instead of a centre slice, and its lower part sits behind the rows, fading out.
+    Box(modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
         if (!backdrop.isNullOrBlank()) {
             AsyncImage(
                 model = backdrop,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize()
             )
             // Left scrim so the details column reads over the art.
@@ -579,15 +586,21 @@ private fun HeroBackdrop(meta: Meta?, modifier: Modifier = Modifier) {
                     )
                 )
             )
-            // Top scrim so the logo / nav / notice read over the art, and a bottom
-            // scrim so the art dissolves into the rows — no hard cut line either end.
+            // Light top scrim so the logo / nav read over the art, then a long, eased
+            // fade (many stops ≈ a smooth S-curve) that starts just above the rows and
+            // dissolves the art into the page — no visible edge anywhere.
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0f to bg.copy(alpha = 0.80f),
-                        0.16f to bg.copy(alpha = 0.30f),
-                        0.48f to Color.Transparent,
-                        0.82f to bg.copy(alpha = 0.55f),
+                        0f to bg.copy(alpha = 0.70f),
+                        0.14f to bg.copy(alpha = 0.22f),
+                        0.30f to Color.Transparent,
+                        0.40f to bg.copy(alpha = 0.04f),
+                        0.50f to bg.copy(alpha = 0.18f),
+                        0.60f to bg.copy(alpha = 0.40f),
+                        0.70f to bg.copy(alpha = 0.64f),
+                        0.80f to bg.copy(alpha = 0.84f),
+                        0.90f to bg.copy(alpha = 0.96f),
                         1f to bg
                     )
                 )

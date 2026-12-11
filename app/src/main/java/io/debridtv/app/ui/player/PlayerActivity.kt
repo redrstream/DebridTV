@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -30,6 +31,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
 import io.debridtv.app.R
 import io.debridtv.app.data.prefs.HistoryEntry
@@ -166,6 +168,10 @@ class PlayerActivity : ComponentActivity() {
             upNextPanel.visibility = View.GONE
         }
         playerView.setShowSubtitleButton(true)
+        // The progress bar's Left/Right scrub defaults to 1/20th of the runtime per press
+        // (~6 min on a 2h film) — far too coarse. Fixed small steps instead.
+        playerView.findViewById<DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)
+            ?.setKeyTimeIncrement(SCRUB_STEP_MS)
 
         url = intent.getStringExtra(EXTRA_URL).orEmpty()
         title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
@@ -198,6 +204,39 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         initPlayer()
+    }
+
+    // True between an OK press we turned into play/pause and its key-up, so the release
+    // can't land on the just-shown controller's focused button.
+    private var swallowCenterUp = false
+
+    /**
+     * OK/centre with the controls hidden pauses (or resumes) straight away and brings up
+     * the controls, like other streaming apps — instead of the first press only showing
+     * the controls. With the controls already up, OK works on the focused button as usual.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isCenter = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (isCenter) {
+            if (event.action == KeyEvent.ACTION_UP && swallowCenterUp) {
+                swallowCenterUp = false
+                return true
+            }
+            val p = player
+            val panelUp = errorPanel.visibility == View.VISIBLE || upNextPanel.visibility == View.VISIBLE
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                p != null && !panelUp && !playerView.isControllerFullyVisible &&
+                p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
+            ) {
+                if (p.playWhenReady) p.pause() else p.play()
+                playerView.showController()
+                swallowCenterUp = true
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() {
@@ -263,6 +302,10 @@ class PlayerActivity : ComponentActivity() {
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            // Rewind / fast-forward buttons and remote media keys: even 10s steps both ways
+            // (defaults are 5s back / 15s forward).
+            .setSeekBackIncrementMs(SKIP_STEP_MS)
+            .setSeekForwardIncrementMs(SKIP_STEP_MS)
             .build()
         player = exo
         playerView.player = exo
@@ -772,6 +815,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        // One Left/Right press on the progress bar (hold to keep scrubbing).
+        private const val SCRUB_STEP_MS = 10_000L
+        // Rewind / fast-forward buttons and remote media keys.
+        private const val SKIP_STEP_MS = 10_000L
+
         // Percent watched at which an item counts as "watched" (locally + a SimKL STOP,
         // which SimKL treats as watched at >=80%). Matches how streaming apps stop short
         // of the credits; raise toward 100 to require finishing, lower to mark sooner.
